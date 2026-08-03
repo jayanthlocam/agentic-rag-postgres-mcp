@@ -58,11 +58,11 @@ jobs:
       - name: Type checking
         run: uv run mypy backend
 
-      - name: Unit and integration tests
-        run: uv run pytest -v
-
       - name: Apply PostgreSQL migrations
         run: uv run alembic upgrade head
+
+      - name: Unit and integration tests
+        run: uv run pytest -v
 
       - name: Validate Docker Compose
         run: docker compose config
