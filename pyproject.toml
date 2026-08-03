@@ -16,6 +16,7 @@ dependencies = [
   "email-validator>=2.2,<3",
   "fastapi>=0.115,<1",
   "httpx>=0.28,<1",
+  "mcp>=1.28.1,<2",
   "openai>=1.100,<3",
   "pgvector>=0.4,<1",
   "pwdlib[argon2]>=0.2,<1",
