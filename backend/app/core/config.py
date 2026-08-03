@@ -21,11 +21,11 @@ class Settings(BaseSettings):
     postgres_db: str = "agentic_rag"
     database_url_override: SecretStr | None = Field(default=None, alias="DATABASE_URL")
 
-    jwt_secret: SecretStr = SecretStr("replace-with-secure-secret")
+    jwt_secret: SecretStr = SecretStr("local-development-secret-change-me-32")
     jwt_algorithm: Literal["HS256", "HS384", "HS512"] = "HS256"
     access_token_expire_minutes: int = Field(default=60, ge=1, le=10080)
 
-    llm_provider: str = "openai"
+    llm_provider: str = "fake"
     llm_model: str = ""
     llm_api_key: SecretStr | None = None
     embedding_provider: str = "fake"
@@ -34,8 +34,9 @@ class Settings(BaseSettings):
     embedding_dimension: int = Field(default=1536, ge=1, le=2000)
 
     retrieval_top_k: int = Field(default=5, ge=1, le=100)
-    retrieval_score_threshold: float = Field(default=0.7, ge=0, le=1)
+    retrieval_score_threshold: float = Field(default=0.2, ge=0, le=1)
     retrieval_max_context_chars: int = Field(default=12000, ge=1000, le=100000)
+    agent_max_retrieval_retries: int = Field(default=1, ge=0, le=3)
     chunk_size: int = Field(default=1000, ge=100)
     chunk_overlap: int = Field(default=150, ge=0)
     max_upload_size_mb: int = Field(default=25, ge=1, le=100)
@@ -84,7 +85,10 @@ class Settings(BaseSettings):
         if self.embedding_dimension != 1536:
             msg = "EMBEDDING_DIMENSION must be 1536 for the current database migration"
             raise ValueError(msg)
-        insecure_secret = self.jwt_secret.get_secret_value() == "replace-with-secure-secret"
+        insecure_secret = self.jwt_secret.get_secret_value() in {
+            "replace-with-secure-secret",
+            "local-development-secret-change-me-32",
+        }
         if self.app_env == "production" and insecure_secret:
             msg = "JWT_SECRET must be changed in production"
             raise ValueError(msg)

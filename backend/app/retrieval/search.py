@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.models.document import Document, DocumentStatus
@@ -28,6 +28,7 @@ async def search_chunks(
     top_k: int,
     score_threshold: float,
     thread_id: UUID | None = None,
+    include_global: bool = False,
     metadata: dict[str, Any] | None = None,
 ) -> list[SearchHit]:
     """Rank chunks in PostgreSQL after applying tenant and optional scope filters."""
@@ -46,7 +47,12 @@ async def search_chunks(
         .limit(top_k)
     )
     if thread_id is not None:
-        statement = statement.where(DocumentChunk.thread_id == thread_id)
+        thread_filter = (
+            or_(DocumentChunk.thread_id == thread_id, DocumentChunk.thread_id.is_(None))
+            if include_global
+            else DocumentChunk.thread_id == thread_id
+        )
+        statement = statement.where(thread_filter)
     if metadata:
         statement = statement.where(DocumentChunk.metadata_json.contains(metadata))
 

@@ -59,6 +59,12 @@ async def test_pgvector_search_returns_sources_without_crossing_owners(
         "The employee leave policy provides twenty annual leave days each calendar year.\n"
         "Unused leave may carry forward up to five days with manager approval."
     )
+    thread = await postgres_client.post(
+        "/api/v1/threads",
+        json={"title": "Leave policy"},
+        headers=bearer(alice_token),
+    )
+    thread_id = thread.json()["id"]
     uploaded = await postgres_client.post(
         "/api/v1/documents/upload",
         files={"file": ("policy.txt", content.encode(), "text/plain")},
@@ -74,10 +80,22 @@ async def test_pgvector_search_returns_sources_without_crossing_owners(
         json={"query": content, "top_k": 5},
         headers=bearer(bob_token),
     )
+    answer = await postgres_client.post(
+        f"/api/v1/chat/{thread_id}",
+        json={"question": "How many annual leave days does the employee leave policy provide?"},
+        headers=bearer(alice_token),
+    )
+    metrics = await postgres_client.get("/api/v1/metrics/overview", headers=bearer(alice_token))
 
+    assert thread.status_code == 201
     assert uploaded.status_code == 201
     assert alice_search.status_code == 200
     assert alice_search.json()["results"][0]["document_name"] == "policy.txt"
     assert alice_search.json()["results"][0]["score"] == pytest.approx(1.0)
     assert bob_search.status_code == 200
     assert bob_search.json()["results"] == []
+    assert answer.status_code == 200
+    assert answer.json()["grounded"] is True
+    assert answer.json()["sources"][0]["document_name"] == "policy.txt"
+    assert "twenty annual leave days" in answer.json()["answer"]
+    assert metrics.json()["knowledge_base"]["indexed_chunks"] >= 1
