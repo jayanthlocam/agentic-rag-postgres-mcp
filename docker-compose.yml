@@ -22,8 +22,6 @@ services:
       context: .
       dockerfile: backend/Dockerfile
     environment:
-      APP_ENV: ${APP_ENV:-development}
-      LOG_LEVEL: ${LOG_LEVEL:-INFO}
       POSTGRES_HOST: postgres
       POSTGRES_PORT: 5432
       POSTGRES_USER: ${POSTGRES_USER:-rag_user}
@@ -62,8 +60,6 @@ services:
       - -c
       - ".venv/bin/alembic upgrade head && exec .venv/bin/python -m backend.app.mcp.server"
     environment:
-      APP_ENV: ${APP_ENV:-development}
-      LOG_LEVEL: ${LOG_LEVEL:-INFO}
       POSTGRES_HOST: postgres
       POSTGRES_PORT: 5432
       POSTGRES_USER: ${POSTGRES_USER:-rag_user}

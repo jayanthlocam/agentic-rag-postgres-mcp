@@ -1,4 +1,4 @@
-"""Initial project scaffold checks."""
+"""Backend package integrity checks."""
 
 from backend import app
 

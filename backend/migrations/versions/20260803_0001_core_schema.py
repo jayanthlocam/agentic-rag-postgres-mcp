@@ -18,7 +18,7 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
-    """Create the application-foundation schema."""
+    """Create the core application schema."""
     op.execute("CREATE EXTENSION IF NOT EXISTS vector")
     op.create_table(
         "users",
@@ -89,7 +89,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    """Remove the application-foundation schema."""
+    """Remove the core application schema."""
     op.drop_index("ix_messages_thread_created", table_name="messages")
     op.drop_table("messages")
     op.drop_index("ix_conversation_threads_owner_created", table_name="conversation_threads")

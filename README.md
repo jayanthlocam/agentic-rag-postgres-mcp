@@ -1,18 +1,185 @@
 # Agentic RAG Knowledge Assistant
 
-An end-to-end Agentic RAG platform that processes documents, stores embeddings and application metadata in PostgreSQL, and generates source-grounded answers through a LangGraph agent with MCP tool integration.
+A secure document-ingestion and semantic-retrieval service built with FastAPI,
+PostgreSQL, pgvector, and the Model Context Protocol (MCP).
 
-> Implementation is in progress. The initial repository contains the modular project scaffold; features and verified usage instructions will be added through reviewed feature branches.
+The application provides authenticated, tenant-isolated APIs for uploading documents,
+creating vector indexes, and retrieving source-addressable passages. The same operations
+are available through a bearer-authenticated Streamable HTTP MCP server.
 
-## Planned components
+## Capabilities
 
-- FastAPI backend
-- PostgreSQL with pgvector
-- LangGraph grounded-answer workflow
-- Model Context Protocol tools
-- Streamlit frontend
-- Docker Compose development environment
+- Account registration, JWT authentication, and current-user lookup
+- Owner-scoped conversation threads and document access
+- PDF, DOCX, and UTF-8 text extraction
+- Unicode normalization and SHA-256 document/chunk deduplication
+- Pluggable batch embeddings with deterministic local and OpenAI providers
+- PostgreSQL storage with JSONB metadata and 1,536-dimensional pgvector columns
+- HNSW cosine-similarity search with owner, thread, metadata, and score filters
+- Authenticated MCP tools for document ingestion, listing, lookup, and search
+- Alembic migrations, Docker Compose, strict type checking, and automated tests
+
+## Architecture
+
+```text
+HTTP client ──► FastAPI API ───────────────┐
+                                           ├──► PostgreSQL + pgvector
+MCP client ──► Streamable HTTP MCP server ─┘
+                         │
+                         └── JWT verification and owner-scoped services
+```
+
+Both public interfaces use the same persistence and retrieval modules. User identity is
+derived from a verified access token; request bodies and MCP tool arguments cannot select
+another owner.
+
+See [docs/architecture.md](docs/architecture.md) for component and data-flow details.
+
+## Requirements
+
+- Docker Engine with Docker Compose v2
+- `uv` and Python 3.12 or later for local development
+
+## Quick start
+
+1. Create the local configuration:
+
+   ```bash
+   cp .env.example .env
+   ```
+
+2. Replace `POSTGRES_PASSWORD` and `JWT_SECRET` in `.env`. Use a random JWT secret of at
+   least 32 characters.
+
+3. Start the services:
+
+   ```bash
+   docker compose up --build -d
+   ```
+
+4. Confirm the API is ready:
+
+   ```bash
+   curl http://localhost:8000/health/ready
+   ```
+
+The API documentation is available at `http://localhost:8000/api/v1/docs`. The MCP
+endpoint is available at `http://localhost:8001/mcp` and requires an access token issued
+by `POST /api/v1/auth/login`.
+
+Stop the stack without deleting PostgreSQL data:
+
+```bash
+docker compose down
+```
+
+## Local development
+
+Install the locked dependencies and run the database migration:
+
+```bash
+uv sync --frozen
+uv run alembic upgrade head
+```
+
+Run the API:
+
+```bash
+uv run uvicorn backend.app.main:app --reload --host 0.0.0.0 --port 8000
+```
+
+Run the MCP server in a second terminal:
+
+```bash
+uv run python -m backend.app.mcp.server
+```
+
+## API
+
+All application endpoints are versioned under `/api/v1`.
+
+| Area | Endpoints |
+| --- | --- |
+| Authentication | `POST /auth/register`, `POST /auth/login` |
+| User | `GET /users/me` |
+| Threads | `POST /threads`, `GET /threads`, `GET /threads/{id}`, `DELETE /threads/{id}` |
+| Documents | `POST /documents/upload`, `GET /documents`, `GET /documents/{id}`, `DELETE /documents/{id}` |
+| Retrieval | `POST /retrieval/search` |
+| Health | `GET /health/live`, `GET /health/ready` |
+
+Document uploads use `multipart/form-data`. Supported media types are PDF, DOCX, and
+plain UTF-8 text. Files are validated and processed in memory; clients cannot provide a
+server-side filesystem path.
+
+## MCP tools
+
+The Streamable HTTP server exposes:
+
+- `list_documents`
+- `get_document`
+- `search_documents`
+- `ingest_document`
+
+Obtain a JWT from the API and provide it as `Authorization: Bearer <token>` when connecting
+to the MCP endpoint. For a connectivity check:
+
+```bash
+MCP_ACCESS_TOKEN="<token>" uv run python -m scripts.mcp_smoke
+```
+
+Set `MCP_SMOKE_QUERY` to include an authenticated vector search in the check.
+
+## Embedding providers
+
+The default `fake` provider produces deterministic vectors for local development and test
+runs without an external API. For semantic retrieval in a deployed environment, configure:
+
+```dotenv
+EMBEDDING_PROVIDER=openai
+EMBEDDING_MODEL=text-embedding-3-small
+EMBEDDING_API_KEY=<secret>
+EMBEDDING_DIMENSION=1536
+```
+
+The database schema currently enforces 1,536-dimensional vectors. Changing the dimension
+requires a corresponding Alembic migration.
+
+## Quality checks
+
+```bash
+make validate
+```
+
+This runs Ruff linting, formatting verification, strict mypy checks, and the pytest suite.
+The CI workflow additionally applies migrations to a pgvector-enabled PostgreSQL service
+and builds the backend image.
+
+## Project structure
+
+```text
+backend/app/api/           HTTP endpoints
+backend/app/auth/          password and JWT security
+backend/app/ingestion/     validation, extraction, normalization, chunking, embeddings
+backend/app/mcp/           authenticated MCP server, client, and tools
+backend/app/models/        SQLAlchemy models
+backend/app/retrieval/     pgvector search
+backend/migrations/        Alembic migrations
+backend/tests/             unit and integration tests
+docs/                      architecture documentation
+scripts/                   operational smoke checks
+```
+
+## Security
+
+- Passwords are hashed with Argon2.
+- JWT algorithms are explicitly allow-listed.
+- Database queries apply owner filters before returning records or vectors.
+- Foreign resource identifiers return the same not-found response as missing identifiers.
+- Secrets and authorization headers are not logged.
+- MCP tools do not accept `user_id`, access-token, or filesystem-path arguments.
+
+Use a secrets manager for deployed credentials and terminate TLS at a trusted reverse proxy.
 
 ## License
 
-This project is licensed under the MIT License. See [LICENSE](LICENSE).
+Licensed under the [MIT License](LICENSE).

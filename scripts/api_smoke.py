@@ -35,7 +35,7 @@ def call_api(
 def main() -> None:
     """Verify registration, login, authenticated identity, and thread creation."""
     suffix = uuid4().hex[:12]
-    email = f"foundation-{suffix}@example.com"
+    email = f"api-smoke-{suffix}@example.com"
     password = f"Smoke-{uuid4().hex}-A7!"
     register_status, _ = call_api(
         "POST",
