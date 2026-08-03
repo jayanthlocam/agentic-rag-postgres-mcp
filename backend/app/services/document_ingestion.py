@@ -1,0 +1,109 @@
+"""Orchestration for validated, deduplicated document ingestion."""
+
+from dataclasses import dataclass
+from pathlib import Path
+from uuid import UUID
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from backend.app.core.config import Settings
+from backend.app.ingestion.chunking import chunk_pages
+from backend.app.ingestion.embeddings import EmbeddingProvider, validate_embeddings
+from backend.app.ingestion.extractors import extract_pages, validate_upload
+from backend.app.ingestion.normalization import content_hash, normalize_text
+from backend.app.models.document import Document, DocumentStatus
+from backend.app.models.document_chunk import DocumentChunk
+from backend.app.models.ingestion_job import IngestionJob, IngestionJobStatus
+from backend.app.repositories.documents import find_document_by_hash
+
+
+@dataclass(frozen=True, slots=True)
+class IngestionResult:
+    """Document ingestion result including owner-scoped duplicate state."""
+
+    document: Document
+    duplicate: bool
+    chunks_created: int
+
+
+async def ingest_document(
+    session: AsyncSession,
+    *,
+    owner_id: UUID,
+    thread_id: UUID | None,
+    filename: str,
+    mime_type: str,
+    data: bytes,
+    settings: Settings,
+    embedding_provider: EmbeddingProvider,
+) -> IngestionResult:
+    """Validate and persist a document and vectors as one database transaction."""
+    extension = validate_upload(
+        filename,
+        mime_type,
+        data,
+        max_size_bytes=settings.max_upload_size_mb * 1024 * 1024,
+    )
+    pages = extract_pages(extension, data)
+    normalized_document = normalize_text("\n\n".join(page.text for page in pages))
+    document_hash = content_hash(normalized_document)
+
+    duplicate = await find_document_by_hash(session, owner_id, document_hash)
+    if duplicate is not None:
+        return IngestionResult(duplicate, duplicate=True, chunks_created=0)
+
+    chunks = chunk_pages(pages, settings.chunk_size, settings.chunk_overlap)
+    if not chunks:
+        raise ValueError("Document did not produce any indexable text chunks")
+
+    vectors = await embedding_provider.embed_documents(
+        [chunk.normalized_content for chunk in chunks]
+    )
+    validate_embeddings(vectors, len(chunks), settings.embedding_dimension)
+
+    safe_filename = Path(filename).name[:255]
+    document = Document(
+        owner_id=owner_id,
+        thread_id=thread_id,
+        original_filename=safe_filename,
+        display_name=safe_filename,
+        mime_type=mime_type.lower(),
+        file_size=len(data),
+        content_hash=document_hash,
+        status=DocumentStatus.PROCESSING,
+        metadata_json={"page_count": len(pages), "file_extension": extension},
+    )
+    session.add(document)
+    await session.flush()
+
+    job = IngestionJob(
+        document_id=document.id,
+        owner_id=owner_id,
+        status=IngestionJobStatus.RUNNING,
+        details_json={"chunks": len(chunks)},
+    )
+    session.add(job)
+    session.add_all(
+        [
+            DocumentChunk(
+                document_id=document.id,
+                owner_id=owner_id,
+                thread_id=thread_id,
+                chunk_index=chunk.chunk_index,
+                page_number=chunk.page_number,
+                section_title=None,
+                content=chunk.content,
+                normalized_content=chunk.normalized_content,
+                content_hash=chunk.content_hash,
+                token_count=chunk.token_count,
+                embedding=vector,
+                metadata_json=chunk.metadata,
+            )
+            for chunk, vector in zip(chunks, vectors, strict=True)
+        ]
+    )
+    document.status = DocumentStatus.COMPLETED
+    job.status = IngestionJobStatus.COMPLETED
+    await session.flush()
+    await session.refresh(document)
+    return IngestionResult(document, duplicate=False, chunks_created=len(chunks))

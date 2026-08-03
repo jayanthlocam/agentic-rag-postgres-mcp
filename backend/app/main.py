@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from backend.app.api import auth, health, threads, users
+from backend.app.api import auth, documents, health, retrieval, threads, users
 from backend.app.core.config import Settings, get_settings
 from backend.app.core.errors import register_exception_handlers
 from backend.app.core.logging import configure_logging
@@ -42,6 +42,8 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
     application.include_router(auth.router, prefix=API_PREFIX)
     application.include_router(users.router, prefix=API_PREFIX)
     application.include_router(threads.router, prefix=API_PREFIX)
+    application.include_router(documents.router, prefix=API_PREFIX)
+    application.include_router(retrieval.router, prefix=API_PREFIX)
     return application
 
 
