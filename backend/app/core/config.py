@@ -45,6 +45,8 @@ class Settings(BaseSettings):
     mcp_host: str = "0.0.0.0"  # noqa: S104
     mcp_port: int = Field(default=8001, ge=1, le=65535)
     mcp_path: str = "/mcp"
+    mcp_issuer_url: str = "http://localhost:8000"
+    mcp_resource_server_url: str = "http://localhost:8001/mcp"
 
     model_config = SettingsConfigDict(
         env_file=".env",
