@@ -15,6 +15,7 @@ from backend.app.core.config import Settings, get_settings
 from backend.app.db.session import Database
 from backend.app.mcp.auth import ApplicationTokenVerifier, authenticated_subject
 from backend.app.mcp.tools import (
+    answer_from_documents_tool,
     get_document_tool,
     ingest_document_tool,
     list_documents_tool,
@@ -117,6 +118,23 @@ def create_mcp_server(settings_override: Settings | None = None) -> FastMCP[MCPA
                 mime_type=mime_type,
                 content_base64=content_base64,
                 thread_id=thread_id,
+            )
+
+    @server.tool(name="answer_from_documents", structured_output=True)
+    async def answer_from_documents(
+        query: str,
+        thread_id: UUID,
+        ctx: MCPContext,
+    ) -> dict[str, object]:
+        """Answer from authorized knowledge-base evidence and return validated citations."""
+        application = ctx.request_context.lifespan_context
+        async with application.database.sessions() as session:
+            return await answer_from_documents_tool(
+                session,
+                application.settings,
+                authenticated_subject(),
+                query,
+                thread_id,
             )
 
     return server

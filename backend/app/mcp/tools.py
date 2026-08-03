@@ -17,6 +17,7 @@ from backend.app.repositories.threads import get_thread
 from backend.app.repositories.users import get_user_by_id
 from backend.app.retrieval.search import search_chunks
 from backend.app.schemas.document import DocumentPublic
+from backend.app.services.chat import answer_question
 from backend.app.services.document_ingestion import ingest_document
 
 
@@ -94,6 +95,40 @@ async def search_documents_tool(
             }
             for hit in hits
         ]
+    }
+
+
+async def answer_from_documents_tool(
+    session: AsyncSession,
+    settings: Settings,
+    subject: str,
+    query: str,
+    thread_id: UUID,
+) -> dict[str, Any]:
+    """Run the persisted, owner-scoped answering graph for an MCP principal."""
+    user = await require_active_user(session, subject)
+    if await get_thread(session, user.id, thread_id) is None:
+        raise ToolError("Conversation not found")
+    normalized_query = query.strip()
+    if not normalized_query:
+        raise ToolError("Query cannot be blank")
+    try:
+        message, state = await answer_question(
+            session,
+            owner_id=user.id,
+            thread_id=thread_id,
+            question=normalized_query,
+            settings=settings,
+        )
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+    await session.commit()
+    return {
+        "thread_id": str(thread_id),
+        "message_id": str(message.id),
+        "answer": message.content,
+        "grounded": state["grounded"],
+        "sources": state["sources"],
     }
 
 

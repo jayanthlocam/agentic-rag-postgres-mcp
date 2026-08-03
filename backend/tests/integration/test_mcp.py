@@ -94,6 +94,7 @@ async def test_mcp_lists_and_calls_only_safe_owner_scoped_tools(
 
     tools = {tool.name: tool for tool in listed.tools}
     assert set(tools) == {
+        "answer_from_documents",
         "get_document",
         "ingest_document",
         "list_documents",

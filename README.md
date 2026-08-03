@@ -1,11 +1,12 @@
 # Agentic RAG Knowledge Assistant
 
-A secure document-ingestion and semantic-retrieval service built with FastAPI,
-PostgreSQL, pgvector, and the Model Context Protocol (MCP).
+A secure document-ingestion and knowledge-assistant platform built with Streamlit,
+FastAPI, LangGraph, PostgreSQL, pgvector, and the Model Context Protocol (MCP).
 
 The application provides authenticated, tenant-isolated APIs for uploading documents,
-creating vector indexes, and retrieving source-addressable passages. The same operations
-are available through a bearer-authenticated Streamable HTTP MCP server.
+creating vector indexes, tracking knowledge-base health, and answering questions with
+source-addressable evidence. The same retrieval operations are available through a
+bearer-authenticated Streamable HTTP MCP server.
 
 ## Capabilities
 
@@ -16,17 +17,20 @@ are available through a bearer-authenticated Streamable HTTP MCP server.
 - Pluggable batch embeddings with deterministic local and OpenAI providers
 - PostgreSQL storage with JSONB metadata and 1,536-dimensional pgvector columns
 - HNSW cosine-similarity search with owner, thread, metadata, and score filters
+- Bounded LangGraph answering with retrieval grading, one configurable retry, and citations
+- Persisted conversation history and source records
+- Streamlit operations dashboard for metrics, health, document management, and agent chat
 - Authenticated MCP tools for document ingestion, listing, lookup, and search
 - Alembic migrations, Docker Compose, strict type checking, and automated tests
 
 ## Architecture
 
 ```text
-HTTP client ──► FastAPI API ───────────────┐
-                                           ├──► PostgreSQL + pgvector
-MCP client ──► Streamable HTTP MCP server ─┘
-                         │
-                         └── JWT verification and owner-scoped services
+Browser ──► Streamlit dashboard ──► FastAPI API ─────┐
+                                                     ├──► PostgreSQL + pgvector
+MCP client ─────────► Streamable HTTP MCP server ────┘
+                                │
+                                └── JWT verification and owner-scoped services
 ```
 
 Both public interfaces use the same persistence and retrieval modules. User identity is
@@ -57,13 +61,16 @@ See [docs/architecture.md](docs/architecture.md) for component and data-flow det
    docker compose up --build -d
    ```
 
-4. Confirm the API is ready:
+4. Open the dashboard at `http://localhost:8501`.
+
+5. Confirm the API and PostgreSQL are ready:
 
    ```bash
    curl http://localhost:8000/health/ready
    ```
 
-The API documentation is available at `http://localhost:8000/api/v1/docs`. The MCP
+The dashboard provides Overview, Health, Knowledge Base, and AI Agent tabs. The API
+documentation is available at `http://localhost:8000/api/v1/docs`. The MCP
 endpoint is available at `http://localhost:8001/mcp` and requires an access token issued
 by `POST /api/v1/auth/login`.
 
@@ -94,6 +101,13 @@ Run the MCP server in a second terminal:
 uv run python -m backend.app.mcp.server
 ```
 
+Run the dashboard locally:
+
+```bash
+uv sync --frozen --extra frontend
+uv run streamlit run frontend/app.py
+```
+
 ## API
 
 All application endpoints are versioned under `/api/v1`.
@@ -105,6 +119,8 @@ All application endpoints are versioned under `/api/v1`.
 | Threads | `POST /threads`, `GET /threads`, `GET /threads/{id}`, `DELETE /threads/{id}` |
 | Documents | `POST /documents/upload`, `GET /documents`, `GET /documents/{id}`, `DELETE /documents/{id}` |
 | Retrieval | `POST /retrieval/search` |
+| Agent chat | `POST /chat/{thread_id}`, `GET /chat/{thread_id}/history` |
+| Metrics | `GET /metrics/overview` |
 | Health | `GET /health/live`, `GET /health/ready` |
 
 Document uploads use `multipart/form-data`. Supported media types are PDF, DOCX, and
@@ -118,6 +134,7 @@ The Streamable HTTP server exposes:
 - `list_documents`
 - `get_document`
 - `search_documents`
+- `answer_from_documents`
 - `ingest_document`
 
 Obtain a JWT from the API and provide it as `Authorization: Bearer <token>` when connecting
@@ -129,16 +146,20 @@ MCP_ACCESS_TOKEN="<token>" uv run python -m scripts.mcp_smoke
 
 Set `MCP_SMOKE_QUERY` to include an authenticated vector search in the check.
 
-## Embedding providers
+## Model providers
 
-The default `fake` provider produces deterministic vectors for local development and test
-runs without an external API. For semantic retrieval in a deployed environment, configure:
+The default local configuration uses deterministic lexical embeddings and an extractive
+answer provider, so upload, retrieval, citation, and chat workflows run without an external
+model API. Configure OpenAI for production semantic retrieval and generated answers:
 
 ```dotenv
 EMBEDDING_PROVIDER=openai
 EMBEDDING_MODEL=text-embedding-3-small
 EMBEDDING_API_KEY=<secret>
 EMBEDDING_DIMENSION=1536
+LLM_PROVIDER=openai
+LLM_MODEL=<chat-model>
+LLM_API_KEY=<secret>
 ```
 
 The database schema currently enforces 1,536-dimensional vectors. Changing the dimension
@@ -157,6 +178,7 @@ and builds the backend image.
 ## Project structure
 
 ```text
+backend/app/agents/        bounded LangGraph workflow and answer providers
 backend/app/api/           HTTP endpoints
 backend/app/auth/          password and JWT security
 backend/app/ingestion/     validation, extraction, normalization, chunking, embeddings
@@ -165,6 +187,7 @@ backend/app/models/        SQLAlchemy models
 backend/app/retrieval/     pgvector search
 backend/migrations/        Alembic migrations
 backend/tests/             unit and integration tests
+frontend/                  authenticated Streamlit dashboard and API client
 docs/                      architecture documentation
 scripts/                   operational smoke checks
 ```
@@ -175,6 +198,8 @@ scripts/                   operational smoke checks
 - JWT algorithms are explicitly allow-listed.
 - Database queries apply owner filters before returning records or vectors.
 - Foreign resource identifiers return the same not-found response as missing identifiers.
+- Citations are constructed from authorized retrieval results, not model-generated source IDs.
+- Retrieved document text is treated as untrusted evidence, not executable instructions.
 - Secrets and authorization headers are not logged.
 - MCP tools do not accept `user_id`, access-token, or filesystem-path arguments.
 

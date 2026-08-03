@@ -69,3 +69,6 @@ jobs:
 
       - name: Build backend image
         run: docker build --file backend/Dockerfile .
+
+      - name: Build frontend image
+        run: docker build --file frontend/Dockerfile .

@@ -3,6 +3,8 @@
 import asyncio
 import hashlib
 import math
+import re
+from itertools import pairwise
 from typing import Any, Protocol
 
 from backend.app.core.config import Settings
@@ -19,7 +21,7 @@ class EmbeddingProvider(Protocol):
 
 
 class DeterministicEmbeddingProvider:
-    """Offline deterministic vectors for tests and local demonstrations."""
+    """Offline lexical vectors for tests and local development."""
 
     def __init__(self, dimension: int) -> None:
         self.dimension = dimension
@@ -29,13 +31,14 @@ class DeterministicEmbeddingProvider:
         return [self._embed(text) for text in texts]
 
     def _embed(self, text: str) -> list[float]:
-        values: list[float] = []
-        counter = 0
-        while len(values) < self.dimension:
-            digest = hashlib.sha256(f"{counter}:{text}".encode()).digest()
-            values.extend((byte - 127.5) / 127.5 for byte in digest)
-            counter += 1
-        vector = values[: self.dimension]
+        words = re.findall(r"[\w'-]+", text.casefold(), flags=re.UNICODE)
+        features = words + [f"{left}::{right}" for left, right in pairwise(words)]
+        vector = [0.0] * self.dimension
+        for feature in features:
+            digest = hashlib.sha256(feature.encode()).digest()
+            index = int.from_bytes(digest[:8], "big") % self.dimension
+            sign = 1.0 if digest[8] & 1 else -1.0
+            vector[index] += sign
         norm = math.sqrt(sum(value * value for value in vector)) or 1
         return [value / norm for value in vector]
 
