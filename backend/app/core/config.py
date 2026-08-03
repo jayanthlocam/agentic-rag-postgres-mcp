@@ -28,13 +28,14 @@ class Settings(BaseSettings):
     llm_provider: str = "openai"
     llm_model: str = ""
     llm_api_key: SecretStr | None = None
-    embedding_provider: str = "openai"
+    embedding_provider: str = "fake"
     embedding_model: str = ""
     embedding_api_key: SecretStr | None = None
-    embedding_dimension: int | None = Field(default=None, ge=1)
+    embedding_dimension: int = Field(default=1536, ge=1, le=2000)
 
     retrieval_top_k: int = Field(default=5, ge=1, le=100)
     retrieval_score_threshold: float = Field(default=0.7, ge=0, le=1)
+    retrieval_max_context_chars: int = Field(default=12000, ge=1000, le=100000)
     chunk_size: int = Field(default=1000, ge=100)
     chunk_overlap: int = Field(default=150, ge=0)
     max_upload_size_mb: int = Field(default=25, ge=1, le=100)
@@ -77,6 +78,9 @@ class Settings(BaseSettings):
         """Validate settings whose constraints depend on other settings."""
         if self.chunk_overlap >= self.chunk_size:
             msg = "CHUNK_OVERLAP must be smaller than CHUNK_SIZE"
+            raise ValueError(msg)
+        if self.embedding_dimension != 1536:
+            msg = "EMBEDDING_DIMENSION must be 1536 for the current database migration"
             raise ValueError(msg)
         insecure_secret = self.jwt_secret.get_secret_value() == "replace-with-secure-secret"
         if self.app_env == "production" and insecure_secret:
