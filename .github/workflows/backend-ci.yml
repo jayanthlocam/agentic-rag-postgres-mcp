@@ -31,7 +31,6 @@ jobs:
       APP_ENV: test
       DATABASE_URL: postgresql+asyncpg://rag_user:ci-password@localhost:5432/agentic_rag_test
       JWT_SECRET: ci-only-secret-with-at-least-32-characters
-      UV_LOCKED: "1"
 
     steps:
       - name: Check out repository
