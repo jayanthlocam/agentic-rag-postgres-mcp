@@ -13,7 +13,12 @@ COPY pyproject.toml uv.lock README.md LICENSE ./
 COPY backend ./backend
 COPY frontend ./frontend
 
-RUN uv sync --frozen --no-dev --extra frontend
+RUN uv sync --frozen --no-dev --extra frontend \
+    && groupadd --system app \
+    && useradd --system --gid app --create-home app \
+    && chown -R app:app /app
+
+USER app
 
 EXPOSE 8501
 

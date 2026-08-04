@@ -26,12 +26,13 @@ class APIClient:
         return {"Authorization": f"Bearer {self.token}"} if self.token else {}
 
     def _request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
+        timeout = kwargs.pop("timeout", 60)
         try:
             response = httpx.request(
                 method,
                 f"{self.base_url}{path}",
                 headers=self.headers,
-                timeout=60,
+                timeout=timeout,
                 **kwargs,
             )
         except httpx.RequestError as exc:
@@ -119,6 +120,15 @@ class APIClient:
     def delete_document(self, document_id: str) -> None:
         """Delete one owned document and its chunks."""
         self._request("DELETE", f"/api/v1/documents/{document_id}")
+
+    def sync_google_drive(self) -> dict[str, Any]:
+        """Synchronize the server-configured Google Drive folder."""
+        response = self._request(
+            "POST",
+            "/api/v1/data-sources/google-drive/sync",
+            timeout=300,
+        )
+        return dict(response.json())
 
     def history(self, thread_id: str) -> list[dict[str, Any]]:
         """Load persisted chat history."""
