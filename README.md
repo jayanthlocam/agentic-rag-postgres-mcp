@@ -6,7 +6,8 @@ FastAPI, LangGraph, PostgreSQL, pgvector, and the Model Context Protocol (MCP).
 The application provides authenticated, tenant-isolated APIs for uploading documents,
 creating vector indexes, tracking knowledge-base health, and answering questions with
 source-addressable evidence. The same retrieval operations are available through a
-bearer-authenticated Streamable HTTP MCP server.
+bearer-authenticated Streamable HTTP MCP server. A separate read-only Google Drive MCP
+connection can synchronize a selected business-document folder into the same knowledge base.
 
 ## Problem statement
 
@@ -37,6 +38,7 @@ to people through the web interface and to agents through MCP.
 - Server-sent event streaming from the model provider through LangGraph to the dashboard
 - Streamlit operations dashboard for metrics, health, document management, and agent chat
 - Authenticated MCP tools for document ingestion, listing, lookup, and search
+- Folder-scoped Google Drive MCP synchronization with version and content deduplication
 - Alembic migrations, Docker Compose, strict type checking, and automated tests
 
 ## Architecture
@@ -47,6 +49,8 @@ Browser ──► Streamlit dashboard ──► FastAPI API ─────┐
 MCP client ─────────► Streamable HTTP MCP server ────┘
                                 │
                                 └── JWT verification and owner-scoped services
+
+Google Drive folder ──► Google Drive MCP ──► FastAPI sync ──► ingestion pipeline
 ```
 
 Both public interfaces use the same persistence and retrieval modules. User identity is
@@ -122,14 +126,17 @@ Copy `.env.example` to `.env`; do not commit the resulting file. The principal s
 | --- | --- | --- |
 | `APP_ENV` | Runtime safety profile: development, test, or production | `development` |
 | `LOG_LEVEL` | Python and server logging level | `INFO` |
-| `POSTGRES_*` | Database host, port, user, password, and database | Compose values |
+| `DATABASE_URL` | Optional managed PostgreSQL URL; overrides `POSTGRES_*` | unset |
+| `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | Component database connection | Compose values |
+| `POSTGRES_PORT_FORWARD` | PostgreSQL port published on the host by Compose | `5432` |
 | `JWT_SECRET` | Access-token signing secret; replace before deployment | none suitable for production |
-| `EMBEDDING_PROVIDER` | `fake` for offline checks or `openai` | `fake` |
-| `LLM_PROVIDER` | `fake` extractive answers or `openai` streaming | `fake` |
-| `RETRIEVAL_TOP_K` | Maximum retrieved chunks | `5` |
-| `RETRIEVAL_SCORE_THRESHOLD` | Minimum cosine similarity | `0.2` |
-| `AGENT_MAX_RETRIEVAL_RETRIES` | Bounded retrieval-query rewrites | `1` |
-| `MCP_*` | MCP transport, bind address, path, and OAuth metadata URLs | see `.env.example` |
+| `EMBEDDING_PROVIDER`, `EMBEDDING_MODEL`, `EMBEDDING_API_KEY` | Offline deterministic or OpenAI embeddings | `fake` |
+| `LLM_PROVIDER`, `LLM_MODEL`, `LLM_API_KEY` | Offline extractive or OpenAI answers | `fake` |
+| `RETRIEVAL_*`, `AGENT_MAX_RETRIEVAL_RETRIES` | Retrieval depth, score/context limits, and bounded rewrites | see `.env.example` |
+| `CHUNK_SIZE`, `CHUNK_OVERLAP`, `MAX_UPLOAD_SIZE_MB` | Ingestion limits | see `.env.example` |
+| `MCP_TRANSPORT`, `MCP_HOST`, `MCP_PORT`, `MCP_PATH` | Local MCP server transport and bind settings | see `.env.example` |
+| `MCP_ISSUER_URL`, `MCP_RESOURCE_SERVER_URL` | Local MCP OAuth discovery metadata | see `.env.example` |
+| `GOOGLE_DRIVE_*` | Remote Drive MCP endpoint, folder, OAuth access, recursion, and file limit | see `.env.example` |
 
 The full validated list, including ingestion sizes and model settings, is documented in
 [`.env.example`](.env.example). Production startup rejects the known development JWT secret.
@@ -180,6 +187,7 @@ All application endpoints are versioned under `/api/v1`.
 | Documents | `POST /documents/upload`, `GET /documents`, `GET /documents/{id}`, `DELETE /documents/{id}` |
 | Retrieval | `POST /retrieval/search` |
 | Agent chat | `POST /chat/{thread_id}`, `POST /chat/{thread_id}/stream`, `GET /chat/{thread_id}/history` |
+| Data sources | `POST /data-sources/google-drive/sync` |
 | Metrics | `GET /metrics/overview` |
 | Health | `GET /health/live`, `GET /health/ready` |
 
@@ -205,6 +213,30 @@ MCP_ACCESS_TOKEN="<token>" uv run python -m scripts.mcp_smoke
 ```
 
 Set `MCP_SMOKE_QUERY` to include an authenticated vector search in the check.
+
+## Google Drive folder synchronization
+
+The backend consumes Google's read-only Drive MCP tools; it does not expose Drive as a
+LangGraph tool and does not give the answering agent direct access to Google credentials.
+Discovery is constrained to one configured folder and, when enabled, its descendants. The
+first supported slice indexes PDF, DOCX, UTF-8 TXT, and native Google Docs. Unsupported files
+are recorded as skipped instead of being parsed with an unreliable fallback.
+
+Enable both `drive.googleapis.com` and `drivemcp.googleapis.com` in the selected Google Cloud
+project. Configure the OAuth consent screen and create a **Desktop app** OAuth client. A Web
+application client JSON is not valid for installed-app authentication. Obtain a short-lived
+Drive-authorized access token, then set `GOOGLE_DRIVE_FOLDER_ID`, `GOOGLE_DRIVE_ACCESS_TOKEN`,
+and `GOOGLE_DRIVE_QUOTA_PROJECT` in the untracked `.env`. The quota project is sent as
+`x-goog-user-project` on remote MCP requests. After authenticating with this application, call:
+
+```bash
+curl -X POST http://localhost:8000/api/v1/data-sources/google-drive/sync \
+  -H "Authorization: Bearer <application-access-token>"
+```
+
+Repeated synchronization skips unchanged Drive versions. Content hashes reuse an existing
+canonical document when two Drive files contain identical normalized text, while changed
+files are indexed before their previous Drive-only document is retired.
 
 ## Model providers
 
@@ -243,6 +275,7 @@ insufficient-evidence behavior, SSE output, vector persistence, and graph checkp
 backend/app/agents/        bounded LangGraph workflow and answer providers
 backend/app/api/           HTTP endpoints
 backend/app/auth/          password and JWT security
+backend/app/connectors/    external source adapters, including Google Drive MCP
 backend/app/ingestion/     validation, extraction, normalization, chunking, embeddings
 backend/app/mcp/           authenticated MCP server, client, and tools
 backend/app/models/        SQLAlchemy models
@@ -264,6 +297,10 @@ scripts/                   operational smoke checks
 - Retrieved document text is treated as untrusted evidence, not executable instructions.
 - Secrets and authorization headers are not logged.
 - MCP tools do not accept `user_id`, access-token, or filesystem-path arguments.
+- Google Drive access is read-only, folder-bounded during discovery, and never exposed to the
+  answering model.
+- Containers run as an unprivileged application user, and secret files and local evaluation
+  state are excluded from both Git and Docker build contexts.
 
 Use a secrets manager for deployed credentials and terminate TLS at a trusted reverse proxy.
 
@@ -276,15 +313,14 @@ Use a secrets manager for deployed credentials and terminate TLS at a trusted re
 - Upload processing is synchronous. Job states are durable and observable, but a separate
   worker queue is preferable for large production workloads.
 - The MCP server validates application JWTs directly and assumes TLS is terminated upstream.
+- Google Drive synchronization is manually triggered and uses a configured short-lived access
+  token; production deployment needs managed OAuth refresh and scheduled or event-driven sync.
 
 ## Roadmap
 
-- Queue-backed ingestion with progress events and cancellation
-- OCR and richer table-aware document extraction
-- Hybrid lexical/vector retrieval and reranking
-- Administrative retention policies and audit exports
-- OpenTelemetry traces and provider cost/latency metrics
-- Deployment examples for managed PostgreSQL and container platforms
+The immediate scale milestone is an isolated 1,000-document ingestion, deduplication,
+retrieval, and failure-recovery test. The acceptance criteria and follow-on production work are
+maintained in [docs/roadmap.md](docs/roadmap.md).
 
 ## License
 

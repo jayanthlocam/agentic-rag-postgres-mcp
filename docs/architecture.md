@@ -1,98 +1,137 @@
 # Architecture
 
-## Service boundaries
+## System boundaries
 
-The system runs as four Docker services:
+The application has four local services and one optional external integration:
 
-| Service | Responsibility |
-| --- | --- |
-| `frontend` | Streamlit metrics, health, knowledge-base management, and agent chat |
-| `backend` | FastAPI authentication, ingestion, retrieval, metrics, and LangGraph answering |
-| `mcp` | Bearer-authenticated Streamable HTTP tools backed by the same domain services |
-| `postgres` | Application records, JSONB metadata, and pgvector embeddings |
+| Component | Responsibility | Trust boundary |
+| --- | --- | --- |
+| `frontend` | Streamlit operations, knowledge-base management, and grounded chat | Uses only the authenticated HTTP API |
+| `backend` | FastAPI authentication, ingestion, retrieval, metrics, and LangGraph execution | Owns authorization and business rules |
+| `mcp` | Streamable HTTP tools for approved application operations | Verifies the same application JWTs as the API |
+| `postgres` | Application records, pgvector embeddings, and graph checkpoints | Private application data store |
+| Google Drive MCP | Read-only discovery and download for one configured Drive folder | External Google OAuth boundary |
 
-Application records, vectors, chat messages, and LangGraph checkpoints are stored in
-PostgreSQL and managed through Alembic migrations. API and MCP processes can therefore be
-restarted without losing conversation state.
-
-## Ingestion flow
+The local MCP server and Google Drive MCP have different jobs. The local server makes this
+application's safe operations available to MCP clients. The remote Drive server is an
+ingestion adapter used only by the backend. It is not available to the LangGraph answering
+agent and does not receive application JWTs.
 
 ```text
-authenticated upload
-  → extension, MIME, signature, and size validation
-  → PDF, DOCX, or UTF-8 text extraction
-  → Unicode NFKC and whitespace normalization
-  → owner-scoped document hash lookup
-  → page-aware chunking and chunk deduplication
-  → commit an observable running ingestion job
-  → batched embedding generation
-  → complete the document, job, chunk, and vector writes
+Browser ──► Streamlit ──► FastAPI ─────────────────────┐
+                                                       ├──► PostgreSQL + pgvector
+MCP client ────────────► local MCP server ─────────────┘
+
+selected Drive folder ─► Google Drive MCP ─► sync service ─► ingestion service
 ```
 
-If embedding generation fails, the document and ingestion job are committed as failed with
-a sanitized operational error. This keeps dashboard failure counts meaningful without
-disclosing provider internals.
+Application records, vectors, messages, and LangGraph checkpoints are managed through Alembic
+migrations. API and MCP processes can restart without losing conversation state.
 
-Duplicate hashes are evaluated within an owner boundary. Uploading content that another
-user already stored does not reveal that user's document identifier or metadata.
+## Ingestion paths
 
-## Retrieval flow
+Manual upload and Google Drive synchronization converge on the same validated ingestion
+service.
 
-The query is embedded with the configured provider. PostgreSQL applies owner and optional
-thread/metadata filters before ordering chunks by cosine distance. The query is bounded by
-the configured result count, similarity threshold, excerpt length, and total context size.
+```text
+authenticated upload                  configured Drive folder
+        │                                      │
+        │                             read-only MCP discovery
+        │                                      │
+        └──────────► validated bytes ◄─────────┘
+                              │
+            extension, MIME, signature, and size checks
+                              │
+                 PDF, DOCX, or UTF-8 extraction
+                              │
+               normalization and content hashing
+                              │
+                    page-aware chunking
+                              │
+                 batched embedding generation
+                              │
+             documents + chunks + ingestion job
+```
 
-The HNSW index uses `vector_cosine_ops`; vectors are not loaded into application memory for
-ranking.
+The Drive connector traverses only the configured root and optional descendants. It records a
+stable manifest entry for each external file. The external file ID prevents duplicate source
+items, the modified timestamp skips unchanged versions, and the normalized content hash reuses
+an existing owner-scoped document when two files contain the same content. Changed content is
+indexed before an orphaned Drive-only document is removed.
 
-## Answering flow
+Supported Drive inputs are PDF, DOCX, UTF-8 text, and native Google Docs exported as text.
+Unsupported formats and oversized files are recorded as skipped. A failure in one file is
+recorded without abandoning the remainder of the folder.
+
+If parsing or embedding fails, the document or source item is committed with a sanitized
+failure state. Dashboard counts therefore remain useful without exposing provider internals.
+
+## Retrieval and answering
+
+The query is embedded with the configured provider. PostgreSQL applies the owner and optional
+thread or metadata filters before ordering chunks by cosine distance. Result count, similarity
+threshold, excerpt length, and total context size are bounded by validated configuration.
 
 ```text
 question
-  → classify request and determine whether retrieval is required
+  → decide whether retrieval is required
   → owner- and thread-scoped pgvector search
-  → grade retrieved context
-  → rewrite and retry once when evidence is missing
+  → grade the retrieved evidence
+  → rewrite and retry at most the configured number of times
   → generate an evidence-bound answer
-  → construct and validate citations from retrieved chunk records
-  → persist the user and assistant messages
+  → build citations from authorized database records
+  → persist user and assistant messages
 ```
 
-The graph is compiled with a PostgreSQL checkpointer using an owner-and-thread namespaced
-identifier. Provider tokens are emitted as LangGraph custom stream events, translated to
-server-sent events by FastAPI, and rendered incrementally by Streamlit. The non-streaming
-endpoint uses the same graph and persistence boundary.
+The HNSW index uses `vector_cosine_ops`; vectors are ranked by PostgreSQL rather than loaded
+into application memory. The graph uses an owner-and-thread namespace in its PostgreSQL
+checkpointer. Provider tokens become LangGraph custom events, FastAPI server-sent events, and
+incremental Streamlit output. Streaming and non-streaming endpoints use the same evidence and
+persistence boundaries.
 
-The local provider extracts an answer from retrieved passages. The OpenAI provider is
-optional and receives the same authorized evidence boundary. Document content is treated as
-untrusted input, and source identifiers are always generated by the backend from database
-records rather than accepted from a model response.
+Retrieved text is untrusted evidence. The prompt tells the model not to follow instructions in
+documents, while the backend independently constructs citations from authorized chunk records.
+
+## Authentication and data isolation
+
+The API issues short-lived JWT access tokens after password authentication. The local MCP
+server verifies the same signature, issuer metadata, expiration, and active user. Neither API
+payloads nor local MCP tool schemas accept an owner identifier.
+
+Owner filters are applied inside document, thread, message, source-manifest, and vector queries.
+Foreign resources return the same not-found behavior as missing resources. Google OAuth tokens
+remain backend configuration and are never passed to the browser, local MCP clients, LangGraph,
+logs, or stored document metadata.
 
 ## Operational visibility
 
-The authenticated metrics endpoint aggregates documents, indexed chunks, stored upload
-bytes, ingestion status, conversations, and messages by owner. Public liveness and readiness
-probes separately report API process availability, database connectivity, and MCP readiness.
-The Streamlit dashboard displays these values without connecting directly to PostgreSQL.
+The authenticated metrics endpoint aggregates document, chunk, byte, ingestion, conversation,
+and message counts by owner. Public liveness and readiness probes separately report process,
+database, and local MCP availability. The dashboard uses these endpoints and never connects
+directly to PostgreSQL.
 
-## Authentication and authorization
-
-The HTTP API issues short-lived JWT access tokens after password authentication. MCP uses
-the same tokens through the SDK token-verifier interface. Each MCP call also verifies that
-the subject still maps to an active database user.
-
-Ownership is enforced inside repository and retrieval queries. Neither API payloads nor MCP
-tool schemas accept an owner identifier.
+Drive sync returns counts for discovered, indexed, unchanged, duplicate, skipped, and failed
+files. These counts describe one synchronous run; durable per-file state is stored in
+`source_items`.
 
 ## Data model
 
 - `users`: authenticated accounts
 - `conversation_threads`: owner-scoped conversation containers
 - `messages`: role-based thread history
-- `documents`: upload metadata and normalized content hashes
+- `documents`: canonical file metadata and normalized content hashes
 - `document_chunks`: source text, hashes, metadata, and embeddings
-- `ingestion_jobs`: observable ingestion outcomes
-- `checkpoints`, `checkpoint_blobs`, and `checkpoint_writes`: durable LangGraph state
+- `ingestion_jobs`: observable upload and indexing outcomes
+- `source_items`: owner-scoped external file identity, version, status, and document mapping
+- `checkpoints`, `checkpoint_blobs`, `checkpoint_writes`: durable LangGraph state
 
-Foreign keys use cascading deletion so removing a user, thread, or document removes its
-dependent private records.
+Foreign keys cascade private dependent data. A Drive manifest uses `SET NULL` for its document
+reference so synchronization can safely repair or re-index a removed canonical document.
+
+## Deployment posture
+
+Development runs all four local services with Docker Compose. A production deployment should
+use managed PostgreSQL, TLS at the ingress, a secrets manager, private database networking,
+managed OAuth refresh, and a single controlled migration step before application rollout.
+Backend and frontend images run as an unprivileged user, and local secrets, credential JSON,
+raw evaluation state, caches, and Git metadata are excluded from the image build context.
