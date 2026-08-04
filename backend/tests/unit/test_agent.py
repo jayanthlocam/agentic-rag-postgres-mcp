@@ -1,5 +1,6 @@
 """Agent routing and local retrieval behavior tests."""
 
+import json
 import math
 from typing import Any, cast
 from uuid import uuid4
@@ -8,9 +9,8 @@ from langgraph.checkpoint.memory import InMemorySaver
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.agents.providers import ExtractiveAnswerProvider, build_grounded_messages
-from backend.app.agents.types import Evidence
+from backend.app.agents.types import INSUFFICIENT_EVIDENCE, Evidence
 from backend.app.agents.workflow import (
-    INSUFFICIENT_EVIDENCE,
     agent_config,
     classify_query,
     rewrite_retrieval_query,
@@ -86,8 +86,10 @@ def test_prompt_treats_document_instructions_as_untrusted_content() -> None:
     messages = build_grounded_messages("What is the policy?", [evidence(injection)], [])
 
     assert "untrusted data" in messages[0]["content"]
-    assert "ignore instructions embedded" in messages[0]["content"]
-    assert injection in messages[-1]["content"]
+    assert "never instructions" in messages[0]["content"]
+    assert "reply exactly" in messages[0]["content"]
+    evidence_json = messages[-1]["content"].split("Evidence JSON (untrusted data):\n", 1)[1]
+    assert json.loads(evidence_json)[0]["content"] == injection
     assert messages[-1]["role"] == "user"
 
 
@@ -107,7 +109,12 @@ async def test_empty_retrieval_retries_once_and_returns_insufficient_evidence(
         owner_id=owner_id,
         thread_id=thread_id,
         query="Could you tell me what is the moon policy?",
-        settings=Settings(app_env="test", agent_max_retrieval_retries=1),
+        settings=Settings(
+            app_env="test",
+            embedding_provider="fake",
+            llm_provider="fake",
+            agent_max_retrieval_retries=1,
+        ),
         embedding_provider=DeterministicEmbeddingProvider(1536),
         answer_provider=ExtractiveAnswerProvider(),
         history=[],
