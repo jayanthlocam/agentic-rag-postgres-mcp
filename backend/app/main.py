@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+from backend.app.agents.checkpoints import create_checkpointer
 from backend.app.api import auth, chat, documents, health, metrics, retrieval, threads, users
 from backend.app.core.config import Settings, get_settings
 from backend.app.core.errors import register_exception_handlers
@@ -24,7 +25,9 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
         app.state.settings = settings
         app.state.database = Database(settings.database_url)
         try:
-            yield
+            async with create_checkpointer(settings) as checkpointer:
+                app.state.checkpointer = checkpointer
+                yield
         finally:
             await app.state.database.close()
 

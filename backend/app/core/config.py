@@ -106,6 +106,16 @@ class Settings(BaseSettings):
             f"{self.postgres_host}:{self.postgres_port}/{self.postgres_db}"
         )
 
+    @property
+    def checkpoint_database_url(self) -> str | None:
+        """Return a Psycopg-compatible PostgreSQL URL, or none for isolated SQLite tests."""
+        database_url = self.database_url
+        if database_url.startswith("sqlite"):
+            return None
+        if database_url.startswith("postgresql+asyncpg://"):
+            return database_url.replace("postgresql+asyncpg://", "postgresql://", 1)
+        return database_url
+
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:

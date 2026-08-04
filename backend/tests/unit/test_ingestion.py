@@ -91,6 +91,7 @@ def test_chunking_preserves_pages_overlap_and_suppresses_duplicates() -> None:
 
     assert [chunk.chunk_index for chunk in chunks] == list(range(len(chunks)))
     assert all(chunk.page_number == 1 for chunk in chunks)
+    assert all(chunk.metadata["page_number"] == 1 for chunk in chunks)
     assert len({chunk.content_hash for chunk in chunks}) == len(chunks)
 
 

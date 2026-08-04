@@ -7,9 +7,9 @@ format-check:
 	uv run ruff format --check .
 
 typecheck:
-	uv run mypy backend
+	uv run mypy backend frontend scripts
 
 test:
-	uv run pytest -v
+	uv run pytest --cov=backend.app --cov-report=term-missing --cov-fail-under=80
 
 validate: lint format-check typecheck test

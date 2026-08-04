@@ -4,7 +4,8 @@ from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import or_, select
+from sqlalchemy import cast, or_, select
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.models.document import Document, DocumentStatus
@@ -54,7 +55,12 @@ async def search_chunks(
         )
         statement = statement.where(thread_filter)
     if metadata:
-        statement = statement.where(DocumentChunk.metadata_json.contains(metadata))
+        metadata_column = (
+            cast(DocumentChunk.metadata_json, JSONB)
+            if session.bind is not None and session.bind.dialect.name == "postgresql"
+            else DocumentChunk.metadata_json
+        )
+        statement = statement.where(metadata_column.contains(metadata))
 
     rows = (await session.execute(statement)).all()
     seen: set[UUID] = set()

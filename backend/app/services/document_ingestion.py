@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.core.config import Settings
@@ -26,6 +27,10 @@ class IngestionResult:
     chunks_created: int
 
 
+class IngestionUnavailableError(ValueError):
+    """Raised after an indexing failure has been recorded durably."""
+
+
 async def ingest_document(
     session: AsyncSession,
     *,
@@ -37,7 +42,7 @@ async def ingest_document(
     settings: Settings,
     embedding_provider: EmbeddingProvider,
 ) -> IngestionResult:
-    """Validate and persist a document and vectors as one database transaction."""
+    """Index a document while durably recording running and failed job states."""
     extension = validate_upload(
         filename,
         mime_type,
@@ -56,11 +61,6 @@ async def ingest_document(
     if not chunks:
         raise ValueError("Document did not produce any indexable text chunks")
 
-    vectors = await embedding_provider.embed_documents(
-        [chunk.normalized_content for chunk in chunks]
-    )
-    validate_embeddings(vectors, len(chunks), settings.embedding_dimension)
-
     safe_filename = Path(filename).name[:255]
     document = Document(
         owner_id=owner_id,
@@ -74,36 +74,63 @@ async def ingest_document(
         metadata_json={"page_count": len(pages), "file_extension": extension},
     )
     session.add(document)
-    await session.flush()
+    try:
+        await session.flush()
+        job = IngestionJob(
+            document_id=document.id,
+            owner_id=owner_id,
+            status=IngestionJobStatus.RUNNING,
+            details_json={"chunks": len(chunks)},
+        )
+        session.add(job)
+        # This boundary makes the running job observable to concurrent dashboard requests and
+        # ensures a later provider failure cannot roll the job record away.
+        await session.commit()
+    except IntegrityError:
+        await session.rollback()
+        duplicate = await find_document_by_hash(session, owner_id, document_hash)
+        if duplicate is not None:
+            return IngestionResult(duplicate, duplicate=True, chunks_created=0)
+        raise
 
-    job = IngestionJob(
-        document_id=document.id,
-        owner_id=owner_id,
-        status=IngestionJobStatus.RUNNING,
-        details_json={"chunks": len(chunks)},
-    )
-    session.add(job)
-    session.add_all(
-        [
-            DocumentChunk(
-                document_id=document.id,
-                owner_id=owner_id,
-                thread_id=thread_id,
-                chunk_index=chunk.chunk_index,
-                page_number=chunk.page_number,
-                section_title=None,
-                content=chunk.content,
-                normalized_content=chunk.normalized_content,
-                content_hash=chunk.content_hash,
-                token_count=chunk.token_count,
-                embedding=vector,
-                metadata_json=chunk.metadata,
-            )
-            for chunk, vector in zip(chunks, vectors, strict=True)
-        ]
-    )
-    document.status = DocumentStatus.COMPLETED
-    job.status = IngestionJobStatus.COMPLETED
-    await session.flush()
+    try:
+        vectors = await embedding_provider.embed_documents(
+            [chunk.normalized_content for chunk in chunks]
+        )
+        validate_embeddings(vectors, len(chunks), settings.embedding_dimension)
+        session.add_all(
+            [
+                DocumentChunk(
+                    document_id=document.id,
+                    owner_id=owner_id,
+                    thread_id=thread_id,
+                    chunk_index=chunk.chunk_index,
+                    page_number=chunk.page_number,
+                    section_title=None,
+                    content=chunk.content,
+                    normalized_content=chunk.normalized_content,
+                    content_hash=chunk.content_hash,
+                    token_count=chunk.token_count,
+                    embedding=vector,
+                    metadata_json=chunk.metadata,
+                )
+                for chunk, vector in zip(chunks, vectors, strict=True)
+            ]
+        )
+        document.status = DocumentStatus.COMPLETED
+        job.status = IngestionJobStatus.COMPLETED
+        await session.commit()
+    except Exception as exc:
+        await session.rollback()
+        failed_document = await session.get(Document, document.id)
+        failed_job = await session.get(IngestionJob, job.id)
+        if failed_document is not None:
+            failed_document.status = DocumentStatus.FAILED
+        if failed_job is not None:
+            failed_job.status = IngestionJobStatus.FAILED
+            failed_job.error_message = "Document indexing failed"
+        await session.commit()
+        raise IngestionUnavailableError("Document indexing failed") from exc
+
     await session.refresh(document)
     return IngestionResult(document, duplicate=False, chunks_created=len(chunks))

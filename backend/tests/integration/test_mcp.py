@@ -16,6 +16,7 @@ from backend.app.core.config import Settings
 from backend.app.db.base import Base
 from backend.app.db.session import Database
 from backend.app.mcp.server import create_mcp_server
+from backend.app.models.thread import ConversationThread
 from backend.app.models.user import User
 
 
@@ -25,6 +26,7 @@ class MCPTestEnvironment:
     settings: Settings
     alice: User
     bob: User
+    alice_thread: ConversationThread
 
 
 @pytest_asyncio.fixture
@@ -53,14 +55,24 @@ async def mcp_environment(tmp_path: Path) -> MCPTestEnvironment:
             password_hash="not-used-by-mcp",
         )
         session.add_all([alice, bob])
+        await session.flush()
+        alice_thread = ConversationThread(owner_id=alice.id, title="MCP questions")
+        session.add(alice_thread)
         await session.commit()
         await session.refresh(alice)
         await session.refresh(bob)
+        await session.refresh(alice_thread)
     await setup_database.close()
 
     server = create_mcp_server(settings)
     app = server.streamable_http_app()
-    return MCPTestEnvironment(app=app, settings=settings, alice=alice, bob=bob)
+    return MCPTestEnvironment(
+        app=app,
+        settings=settings,
+        alice=alice,
+        bob=bob,
+        alice_thread=alice_thread,
+    )
 
 
 async def test_mcp_requires_bearer_authentication(mcp_environment: MCPTestEnvironment) -> None:
@@ -161,3 +173,35 @@ async def test_mcp_ingestion_and_document_access_remain_owner_scoped(
                     )
 
     assert foreign.isError is True
+
+
+async def test_mcp_answer_tool_runs_the_persisted_agent_directly(
+    mcp_environment: MCPTestEnvironment,
+) -> None:
+    token, _ = create_access_token(mcp_environment.alice.id, mcp_environment.settings)
+    transport = httpx.ASGITransport(app=mcp_environment.app)
+
+    async with mcp_environment.app.router.lifespan_context(mcp_environment.app):
+        async with httpx.AsyncClient(
+            transport=transport,
+            base_url="http://test",
+            headers={"Authorization": f"Bearer {token}"},
+        ) as http_client:
+            async with streamable_http_client(
+                "http://test/mcp", http_client=http_client, terminate_on_close=False
+            ) as (read_stream, write_stream, _):
+                async with ClientSession(read_stream, write_stream) as session:
+                    await session.initialize()
+                    result = await session.call_tool(
+                        "answer_from_documents",
+                        arguments={
+                            "query": "Hello",
+                            "thread_id": str(mcp_environment.alice_thread.id),
+                        },
+                    )
+
+    assert result.isError is False
+    assert result.structuredContent is not None
+    assert result.structuredContent["grounded"] is False
+    assert result.structuredContent["sources"] == []
+    assert str(result.structuredContent["answer"]).startswith("Hello.")
