@@ -2,7 +2,11 @@
 .env
 .env.*
 !.env.example
-plan.md
+client_secret*.json
+credentials*.json
+service-account*.json
+*.pem
+*.key
 
 # Python
 __pycache__/
@@ -17,6 +21,7 @@ build/
 dist/
 htmlcov/
 .coverage
+/evaluation/results/
 
 # Editors and operating systems
 .idea/

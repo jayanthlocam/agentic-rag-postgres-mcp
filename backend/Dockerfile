@@ -11,7 +11,12 @@ WORKDIR /app
 COPY pyproject.toml uv.lock README.md LICENSE alembic.ini ./
 COPY backend ./backend
 
-RUN uv sync --frozen --no-dev
+RUN uv sync --frozen --no-dev \
+    && groupadd --system app \
+    && useradd --system --gid app --create-home app \
+    && chown -R app:app /app
+
+USER app
 
 EXPOSE 8000
 

@@ -28,6 +28,7 @@ async def postgres_client() -> AsyncIterator[AsyncClient]:
         database_url_override=SecretStr(database_url),
         jwt_secret=SecretStr("postgres-test-secret-with-at-least-32-characters"),
         embedding_provider="fake",
+        llm_provider="fake",
     )
     app = create_app(settings)
     async with app.router.lifespan_context(app):
@@ -113,6 +114,11 @@ async def test_pgvector_search_returns_sources_without_crossing_owners(
         json={"query": content, "top_k": 5},
         headers=bearer(alice_token),
     )
+    alice_thread_search = await postgres_client.post(
+        "/api/v1/retrieval/search",
+        json={"query": content, "top_k": 5, "thread_id": thread_id},
+        headers=bearer(alice_token),
+    )
     bob_search = await postgres_client.post(
         "/api/v1/retrieval/search",
         json={"query": content, "top_k": 5},
@@ -163,6 +169,8 @@ async def test_pgvector_search_returns_sources_without_crossing_owners(
     assert alice_search.json()["results"][0]["document_name"] == "employee-policy.pdf"
     assert alice_search.json()["results"][0]["page_number"] == 1
     assert alice_search.json()["results"][0]["score"] == pytest.approx(1.0)
+    assert alice_thread_search.status_code == 200
+    assert alice_thread_search.json()["results"][0]["document_name"] == "employee-policy.pdf"
     assert bob_search.status_code == 200
     assert bob_search.json()["results"] == []
     assert answer.status_code == 200

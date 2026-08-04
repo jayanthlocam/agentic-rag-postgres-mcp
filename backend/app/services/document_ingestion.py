@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy.exc import IntegrityError
@@ -41,6 +42,9 @@ async def ingest_document(
     data: bytes,
     settings: Settings,
     embedding_provider: EmbeddingProvider,
+    display_name: str | None = None,
+    stored_mime_type: str | None = None,
+    source_metadata: dict[str, Any] | None = None,
 ) -> IngestionResult:
     """Index a document while durably recording running and failed job states."""
     extension = validate_upload(
@@ -62,16 +66,18 @@ async def ingest_document(
         raise ValueError("Document did not produce any indexable text chunks")
 
     safe_filename = Path(filename).name[:255]
+    metadata = dict(source_metadata or {})
+    metadata.update({"page_count": len(pages), "file_extension": extension})
     document = Document(
         owner_id=owner_id,
         thread_id=thread_id,
         original_filename=safe_filename,
-        display_name=safe_filename,
-        mime_type=mime_type.lower(),
+        display_name=(display_name or safe_filename)[:255],
+        mime_type=(stored_mime_type or mime_type).lower(),
         file_size=len(data),
         content_hash=document_hash,
         status=DocumentStatus.PROCESSING,
-        metadata_json={"page_count": len(pages), "file_extension": extension},
+        metadata_json=metadata,
     )
     session.add(document)
     try:
@@ -112,7 +118,7 @@ async def ingest_document(
                     content_hash=chunk.content_hash,
                     token_count=chunk.token_count,
                     embedding=vector,
-                    metadata_json=chunk.metadata,
+                    metadata_json={**(source_metadata or {}), **chunk.metadata},
                 )
                 for chunk, vector in zip(chunks, vectors, strict=True)
             ]

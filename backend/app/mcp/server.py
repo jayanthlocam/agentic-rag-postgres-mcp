@@ -63,7 +63,13 @@ def create_mcp_server(settings_override: Settings | None = None) -> FastMCP[MCPA
 
     server = FastMCP[MCPApplicationContext](
         name="Agentic RAG Knowledge Assistant",
-        instructions="Authenticated tools for owner-scoped document ingestion and retrieval.",
+        instructions=(
+            "Tools operate only on the authenticated user's knowledge base. Use "
+            "search_documents for source-addressable evidence and answer_from_documents for a "
+            "complete grounded answer with validated sources. Use ingest_document only when the "
+            "user explicitly asks to index supplied file content. Never infer identifiers or "
+            "retry non-transient tool errors."
+        ),
         token_verifier=ApplicationTokenVerifier(settings),
         auth=AuthSettings(
             issuer_url=AnyHttpUrl(settings.mcp_issuer_url),
@@ -80,14 +86,14 @@ def create_mcp_server(settings_override: Settings | None = None) -> FastMCP[MCPA
 
     @server.tool(name="list_documents", structured_output=True)
     async def list_documents(ctx: MCPContext) -> dict[str, object]:
-        """List documents belonging to the authenticated user."""
+        """List authenticated-user document metadata; returns {documents: [...]} without text."""
         application = ctx.request_context.lifespan_context
         async with application.database.sessions() as session:
             return await list_documents_tool(session, authenticated_subject())
 
     @server.tool(name="get_document", structured_output=True)
     async def get_document(document_id: UUID, ctx: MCPContext) -> dict[str, object]:
-        """Get metadata for one document owned by the authenticated user."""
+        """Get owned document metadata by UUID; returns {document: {...}} or not found."""
         application = ctx.request_context.lifespan_context
         async with application.database.sessions() as session:
             return await get_document_tool(session, authenticated_subject(), document_id)
@@ -99,7 +105,7 @@ def create_mcp_server(settings_override: Settings | None = None) -> FastMCP[MCPA
         top_k: int | None = None,
         thread_id: UUID | None = None,
     ) -> dict[str, object]:
-        """Search indexed documents with owner-filtered pgvector cosine similarity."""
+        """Semantic search returning ranked chunk excerpts, scores, and source identifiers."""
         application = ctx.request_context.lifespan_context
         async with application.database.sessions() as session:
             return await search_documents_tool(
@@ -119,7 +125,7 @@ def create_mcp_server(settings_override: Settings | None = None) -> FastMCP[MCPA
         ctx: MCPContext,
         thread_id: UUID | None = None,
     ) -> dict[str, object]:
-        """Securely ingest base64 document content; filesystem paths are never accepted."""
+        """Index explicit base64 file content and return document and chunk counts."""
         application = ctx.request_context.lifespan_context
         async with application.database.sessions() as session:
             return await ingest_document_tool(
@@ -138,7 +144,7 @@ def create_mcp_server(settings_override: Settings | None = None) -> FastMCP[MCPA
         thread_id: UUID,
         ctx: MCPContext,
     ) -> dict[str, object]:
-        """Answer from authorized knowledge-base evidence and return validated citations."""
+        """Run grounded RAG for an owned thread; returns answer, grounding status, and sources."""
         application = ctx.request_context.lifespan_context
         async with application.database.sessions() as session:
             return await answer_from_documents_tool(

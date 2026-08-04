@@ -12,16 +12,11 @@ from langgraph.graph import END, START, StateGraph
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.agents.providers import AnswerProvider
-from backend.app.agents.types import AgentStreamEvent, Evidence
+from backend.app.agents.types import INSUFFICIENT_EVIDENCE, AgentStreamEvent, Evidence
 from backend.app.core.config import Settings
 from backend.app.ingestion.embeddings import EmbeddingProvider, validate_embeddings
 from backend.app.models.message import Message
 from backend.app.retrieval.search import search_chunks
-
-INSUFFICIENT_EVIDENCE = (
-    "I could not find enough evidence in your indexed knowledge base to answer that. "
-    "Try rephrasing the question or upload a relevant document."
-)
 
 
 class AgentState(TypedDict, total=False):
@@ -168,6 +163,8 @@ def build_agent_workflow(
         answer = "".join(answer_parts).strip()
         if not answer:
             answer = INSUFFICIENT_EVIDENCE
+            return {"answer": answer, "grounded": False}
+        if answer == INSUFFICIENT_EVIDENCE:
             return {"answer": answer, "grounded": False}
         return {"answer": answer, "grounded": True}
 

@@ -39,6 +39,7 @@ async def mcp_environment(tmp_path: Path) -> MCPTestEnvironment:
         database_url_override=SecretStr(database_url),
         jwt_secret=SecretStr("mcp-test-secret-with-at-least-32-characters"),
         embedding_provider="fake",
+        llm_provider="fake",
     )
     setup_database = Database(database_url)
     async with setup_database.engine.begin() as connection:

@@ -41,13 +41,19 @@ class Settings(BaseSettings):
     chunk_overlap: int = Field(default=150, ge=0)
     max_upload_size_mb: int = Field(default=25, ge=1, le=100)
 
-    mcp_enabled: bool = True
     mcp_transport: Literal["streamable-http", "stdio"] = "streamable-http"
     mcp_host: str = "0.0.0.0"  # noqa: S104
     mcp_port: int = Field(default=8001, ge=1, le=65535)
     mcp_path: str = "/mcp"
     mcp_issuer_url: str = "http://localhost:8000"
     mcp_resource_server_url: str = "http://localhost:8001/mcp"
+
+    google_drive_mcp_url: str = "https://drivemcp.googleapis.com/mcp/v1"
+    google_drive_folder_id: str = ""
+    google_drive_access_token: SecretStr | None = None
+    google_drive_quota_project: str = ""
+    google_drive_include_subfolders: bool = True
+    google_drive_max_files: int = Field(default=100, ge=1, le=1000)
 
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -75,6 +81,16 @@ class Settings(BaseSettings):
             msg = "MCP_PATH must start with '/' and cannot be the root path"
             raise ValueError(msg)
         return value.rstrip("/")
+
+    @field_validator("database_url_override", mode="before")
+    @classmethod
+    def normalize_database_url(cls, value: object) -> object:
+        """Treat an empty optional DATABASE_URL as unset."""
+        if isinstance(value, str) and not value.strip():
+            return None
+        if isinstance(value, SecretStr) and not value.get_secret_value().strip():
+            return None
+        return value
 
     @model_validator(mode="after")
     def validate_related_values(self) -> "Settings":

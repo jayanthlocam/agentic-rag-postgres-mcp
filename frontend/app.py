@@ -104,6 +104,31 @@ def render_knowledge_base(client: APIClient, threads: list[dict[str, Any]]) -> N
     """Manage uploads and inspect owner-scoped PostgreSQL document state."""
     st.subheader("Knowledge base")
     st.caption("Uploads are validated, chunked, embedded, and stored in PostgreSQL with pgvector.")
+    with st.container(border=True):
+        heading, action = st.columns([4, 1])
+        heading.markdown("#### Google Drive folder")
+        heading.caption(
+            "Synchronize supported business documents from the folder configured by the server. "
+            "Unchanged files are skipped and duplicate content reuses the existing index."
+        )
+        if action.button("Sync now", type="primary", use_container_width=True):
+            try:
+                with st.spinner("Discovering, parsing, and embedding Drive documents..."):
+                    st.session_state.drive_sync_summary = client.sync_google_drive()
+                st.rerun()
+            except APIError as exc:
+                st.error(str(exc))
+        if summary := st.session_state.get("drive_sync_summary"):
+            columns = st.columns(6)
+            for column, label, key in zip(
+                columns,
+                ("Discovered", "Indexed", "Unchanged", "Duplicates", "Skipped", "Failed"),
+                ("discovered", "indexed", "unchanged", "duplicates", "skipped", "failed"),
+                strict=True,
+            ):
+                column.metric(label, int(summary[key]))
+
+    st.markdown("#### Upload a document")
     thread_options = {"All conversations": ""} | {
         f"{thread['title']} · {str(thread['id'])[:8]}": str(thread["id"]) for thread in threads
     }

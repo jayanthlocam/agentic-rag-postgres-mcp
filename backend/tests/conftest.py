@@ -23,6 +23,8 @@ async def client() -> AsyncIterator[AsyncClient]:
         app_env="test",
         database_url_override=SecretStr("sqlite+aiosqlite://"),
         jwt_secret=SecretStr("unit-test-secret-with-at-least-32-characters"),
+        embedding_provider="fake",
+        llm_provider="fake",
     )
     app = create_app(settings)
     async with app.router.lifespan_context(app):
