@@ -32,6 +32,30 @@ async def test_chat_history_and_metrics_are_persisted(
     assert metrics.json()["knowledge_base"]["indexed_chunks"] == 0
 
 
+async def test_chat_stream_emits_tokens_then_persists_one_complete_turn(
+    client: AsyncClient, register_user: RegisterUser, login_user: LoginUser
+) -> None:
+    await register_user("stream-user", "stream@example.com")
+    headers = bearer(await login_user("stream@example.com"))
+    thread = await client.post("/api/v1/threads", json={"title": "Streaming"}, headers=headers)
+    thread_id = thread.json()["id"]
+
+    response = await client.post(
+        f"/api/v1/chat/{thread_id}/stream",
+        json={"question": "Hello"},
+        headers=headers,
+    )
+    history = await client.get(f"/api/v1/chat/{thread_id}/history", headers=headers)
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    assert "event: token" in response.text
+    assert 'event: complete\ndata: {"thread_id":' in response.text
+    assert "Hello. Ask me a question" in response.text
+    assert [message["role"] for message in history.json()] == ["user", "assistant"]
+    assert history.json()[-1]["content"].startswith("Hello.")
+
+
 async def test_chat_does_not_disclose_foreign_threads(
     client: AsyncClient, register_user: RegisterUser, login_user: LoginUser
 ) -> None:

@@ -13,7 +13,7 @@ from backend.app.ingestion.extractors import DocumentValidationError
 from backend.app.repositories import documents as document_repository
 from backend.app.repositories.threads import get_thread
 from backend.app.schemas.document import DocumentPublic, DocumentUploadResponse
-from backend.app.services.document_ingestion import ingest_document
+from backend.app.services.document_ingestion import IngestionUnavailableError, ingest_document
 
 router = APIRouter(prefix="/documents", tags=["documents"])
 
@@ -44,9 +44,8 @@ async def upload_document(
         )
     except DocumentValidationError as exc:
         raise ApplicationError(422, "invalid_document", str(exc)) from exc
-    except ValueError as exc:
+    except IngestionUnavailableError as exc:
         raise ApplicationError(503, "ingestion_unavailable", str(exc)) from exc
-    await session.commit()
     return DocumentUploadResponse(
         document=DocumentPublic.model_validate(result.document),
         duplicate=result.duplicate,

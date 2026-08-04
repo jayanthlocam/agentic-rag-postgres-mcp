@@ -4,6 +4,8 @@ from uuid import UUID
 
 from fastapi import APIRouter, Response, status
 
+from backend.app.agents.checkpoints import checkpoint_thread_id
+from backend.app.agents.dependencies import CheckpointerDep
 from backend.app.auth.dependencies import CurrentUserDep
 from backend.app.core.errors import ApplicationError
 from backend.app.db.session import SessionDep
@@ -40,11 +42,17 @@ async def get_thread(thread_id: UUID, user: CurrentUserDep, session: SessionDep)
 
 
 @router.delete("/{thread_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_thread(thread_id: UUID, user: CurrentUserDep, session: SessionDep) -> Response:
+async def delete_thread(
+    thread_id: UUID,
+    user: CurrentUserDep,
+    checkpointer: CheckpointerDep,
+    session: SessionDep,
+) -> Response:
     """Delete one owned conversation and its dependent resources."""
     deleted = await thread_repository.delete_thread(session, user.id, thread_id)
     if not deleted:
         await session.rollback()
         raise ApplicationError(404, "thread_not_found", "Conversation not found")
+    await checkpointer.adelete_thread(checkpoint_thread_id(user.id, thread_id))
     await session.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)

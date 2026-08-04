@@ -8,6 +8,7 @@ from uuid import UUID
 from mcp.server.fastmcp.exceptions import ToolError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.app.agents.checkpoints import AgentCheckpointer
 from backend.app.core.config import Settings
 from backend.app.ingestion.embeddings import create_embedding_provider, validate_embeddings
 from backend.app.ingestion.extractors import DocumentValidationError
@@ -18,7 +19,7 @@ from backend.app.repositories.users import get_user_by_id
 from backend.app.retrieval.search import search_chunks
 from backend.app.schemas.document import DocumentPublic
 from backend.app.services.chat import answer_question
-from backend.app.services.document_ingestion import ingest_document
+from backend.app.services.document_ingestion import IngestionUnavailableError, ingest_document
 
 
 async def require_active_user(session: AsyncSession, subject: str) -> User:
@@ -104,6 +105,7 @@ async def answer_from_documents_tool(
     subject: str,
     query: str,
     thread_id: UUID,
+    checkpointer: AgentCheckpointer | None = None,
 ) -> dict[str, Any]:
     """Run the persisted, owner-scoped answering graph for an MCP principal."""
     user = await require_active_user(session, subject)
@@ -119,6 +121,7 @@ async def answer_from_documents_tool(
             thread_id=thread_id,
             question=normalized_query,
             settings=settings,
+            checkpointer=checkpointer,
         )
     except ValueError as exc:
         raise ToolError(str(exc)) from exc
@@ -161,9 +164,8 @@ async def ingest_document_tool(
             settings=settings,
             embedding_provider=create_embedding_provider(settings),
         )
-    except (DocumentValidationError, ValueError) as exc:
+    except (DocumentValidationError, IngestionUnavailableError) as exc:
         raise ToolError(str(exc)) from exc
-    await session.commit()
     return {
         "document": DocumentPublic.model_validate(result.document).model_dump(mode="json"),
         "duplicate": result.duplicate,

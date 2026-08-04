@@ -1,7 +1,10 @@
 """Document ingestion, deduplication, and ownership API tests."""
 
+from typing import Any
+
 from httpx import AsyncClient
 
+from backend.app.api import documents as documents_api
 from backend.tests.conftest import LoginUser, RegisterUser
 from backend.tests.integration.test_auth_and_threads import bearer
 
@@ -79,3 +82,40 @@ async def test_document_validation_errors_are_structured(
 
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "invalid_document"
+
+
+async def test_embedding_failure_is_durable_and_visible_in_metrics(
+    client: AsyncClient,
+    register_user: RegisterUser,
+    login_user: LoginUser,
+    monkeypatch: Any,
+) -> None:
+    class FailingEmbeddingProvider:
+        async def embed_documents(self, _texts: list[str]) -> list[list[float]]:
+            raise RuntimeError("provider details must not leak")
+
+    monkeypatch.setattr(
+        documents_api,
+        "create_embedding_provider",
+        lambda _settings: FailingEmbeddingProvider(),
+    )
+    await register_user("alice", "alice@example.com")
+    headers = bearer(await login_user("alice@example.com"))
+
+    response = await client.post(
+        "/api/v1/documents/upload",
+        files={"file": ("policy.txt", b"Index this policy", "text/plain")},
+        headers=headers,
+    )
+    metrics = await client.get("/api/v1/metrics/overview", headers=headers)
+    documents = await client.get("/api/v1/documents", headers=headers)
+
+    assert response.status_code == 503
+    assert response.json()["error"] == {
+        "code": "ingestion_unavailable",
+        "message": "Document indexing failed",
+        "details": None,
+    }
+    assert metrics.json()["activity"]["failed_ingestion_jobs"] == 1
+    assert metrics.json()["knowledge_base"]["failed_documents"] == 1
+    assert documents.json()[0]["status"] == "failed"

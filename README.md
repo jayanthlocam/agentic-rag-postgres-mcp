@@ -8,6 +8,21 @@ creating vector indexes, tracking knowledge-base health, and answering questions
 source-addressable evidence. The same retrieval operations are available through a
 bearer-authenticated Streamable HTTP MCP server.
 
+## Problem statement
+
+Teams often need to question private documents without copying data into a shared global
+index, losing the origin of an answer, or giving an agent unrestricted database access.
+This project provides a complete reference implementation in which authentication,
+retrieval filters, citations, and operational state are enforced by the application and
+PostgreSQL rather than left to model instructions.
+
+## Motivation
+
+The goal is a locally runnable RAG system that can be inspected end to end: uploads become
+durable vector records, every answer can be traced to stored chunks, failed ingestion is
+visible, conversations survive process restarts, and the same safe operations are available
+to people through the web interface and to agents through MCP.
+
 ## Capabilities
 
 - Account registration, JWT authentication, and current-user lookup
@@ -18,7 +33,8 @@ bearer-authenticated Streamable HTTP MCP server.
 - PostgreSQL storage with JSONB metadata and 1,536-dimensional pgvector columns
 - HNSW cosine-similarity search with owner, thread, metadata, and score filters
 - Bounded LangGraph answering with retrieval grading, one configurable retry, and citations
-- Persisted conversation history and source records
+- PostgreSQL-backed LangGraph checkpoints and persisted conversation history
+- Server-sent event streaming from the model provider through LangGraph to the dashboard
 - Streamlit operations dashboard for metrics, health, document management, and agent chat
 - Authenticated MCP tools for document ingestion, listing, lookup, and search
 - Alembic migrations, Docker Compose, strict type checking, and automated tests
@@ -38,6 +54,20 @@ derived from a verified access token; request bodies and MCP tool arguments cann
 another owner.
 
 See [docs/architecture.md](docs/architecture.md) for component and data-flow details.
+
+## Technology stack
+
+| Layer | Technology |
+| --- | --- |
+| Web interface | Streamlit, HTTPX |
+| HTTP API | FastAPI, Pydantic |
+| Agent orchestration | LangGraph, LangChain Core |
+| Agent interoperability | MCP Python SDK, Streamable HTTP |
+| Persistence | PostgreSQL 16, SQLAlchemy 2, Alembic |
+| Vector retrieval | pgvector, HNSW cosine index |
+| Documents | pypdf, python-docx |
+| Authentication | JWT, Argon2 |
+| Tooling | uv, Ruff, mypy, pytest, Docker Compose |
 
 ## Requirements
 
@@ -67,12 +97,42 @@ See [docs/architecture.md](docs/architecture.md) for component and data-flow det
 
    ```bash
    curl http://localhost:8000/health/ready
+   curl http://localhost:8001/health
    ```
 
 The dashboard provides Overview, Health, Knowledge Base, and AI Agent tabs. The API
 documentation is available at `http://localhost:8000/api/v1/docs`. The MCP
 endpoint is available at `http://localhost:8001/mcp` and requires an access token issued
 by `POST /api/v1/auth/login`.
+
+## Screenshots
+
+The authenticated interface separates operational metrics, service health, document
+management, and grounded chat into focused tabs.
+
+![Knowledge-base overview](docs/screenshots/overview.png)
+
+![Streaming agent with source citations](docs/screenshots/agent.png)
+
+## Environment configuration
+
+Copy `.env.example` to `.env`; do not commit the resulting file. The principal settings are:
+
+| Variable | Purpose | Local default |
+| --- | --- | --- |
+| `APP_ENV` | Runtime safety profile: development, test, or production | `development` |
+| `LOG_LEVEL` | Python and server logging level | `INFO` |
+| `POSTGRES_*` | Database host, port, user, password, and database | Compose values |
+| `JWT_SECRET` | Access-token signing secret; replace before deployment | none suitable for production |
+| `EMBEDDING_PROVIDER` | `fake` for offline checks or `openai` | `fake` |
+| `LLM_PROVIDER` | `fake` extractive answers or `openai` streaming | `fake` |
+| `RETRIEVAL_TOP_K` | Maximum retrieved chunks | `5` |
+| `RETRIEVAL_SCORE_THRESHOLD` | Minimum cosine similarity | `0.2` |
+| `AGENT_MAX_RETRIEVAL_RETRIES` | Bounded retrieval-query rewrites | `1` |
+| `MCP_*` | MCP transport, bind address, path, and OAuth metadata URLs | see `.env.example` |
+
+The full validated list, including ingestion sizes and model settings, is documented in
+[`.env.example`](.env.example). Production startup rejects the known development JWT secret.
 
 Stop the stack without deleting PostgreSQL data:
 
@@ -119,7 +179,7 @@ All application endpoints are versioned under `/api/v1`.
 | Threads | `POST /threads`, `GET /threads`, `GET /threads/{id}`, `DELETE /threads/{id}` |
 | Documents | `POST /documents/upload`, `GET /documents`, `GET /documents/{id}`, `DELETE /documents/{id}` |
 | Retrieval | `POST /retrieval/search` |
-| Agent chat | `POST /chat/{thread_id}`, `GET /chat/{thread_id}/history` |
+| Agent chat | `POST /chat/{thread_id}`, `POST /chat/{thread_id}/stream`, `GET /chat/{thread_id}/history` |
 | Metrics | `GET /metrics/overview` |
 | Health | `GET /health/live`, `GET /health/ready` |
 
@@ -173,7 +233,9 @@ make validate
 
 This runs Ruff linting, formatting verification, strict mypy checks, and the pytest suite.
 The CI workflow additionally applies migrations to a pgvector-enabled PostgreSQL service
-and builds the backend image.
+and builds both application images. The PostgreSQL integration acceptance test covers a
+text-bearing PDF, page citations, deduplication, metadata filters, tenant isolation,
+insufficient-evidence behavior, SSE output, vector persistence, and graph checkpoints.
 
 ## Project structure
 
@@ -204,6 +266,25 @@ scripts/                   operational smoke checks
 - MCP tools do not accept `user_id`, access-token, or filesystem-path arguments.
 
 Use a secrets manager for deployed credentials and terminate TLS at a trusted reverse proxy.
+
+## Limitations
+
+- The included extractive provider is deterministic and intended for local verification;
+  production-quality prose requires a configured model provider.
+- The current migration fixes embeddings at 1,536 dimensions.
+- Scanned PDFs require an OCR stage before upload; this service extracts embedded text only.
+- Upload processing is synchronous. Job states are durable and observable, but a separate
+  worker queue is preferable for large production workloads.
+- The MCP server validates application JWTs directly and assumes TLS is terminated upstream.
+
+## Roadmap
+
+- Queue-backed ingestion with progress events and cancellation
+- OCR and richer table-aware document extraction
+- Hybrid lexical/vector retrieval and reranking
+- Administrative retention policies and audit exports
+- OpenTelemetry traces and provider cost/latency metrics
+- Deployment examples for managed PostgreSQL and container platforms
 
 ## License
 

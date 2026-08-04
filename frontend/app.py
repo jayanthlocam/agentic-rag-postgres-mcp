@@ -9,6 +9,7 @@ import streamlit as st
 from frontend.client import APIClient, APIError
 
 BACKEND_URL = os.getenv("BACKEND_URL", "http://localhost:8000")
+MCP_HEALTH_URL = os.getenv("MCP_HEALTH_URL", "http://localhost:8001/health")
 
 
 def format_bytes(value: int) -> str:
@@ -84,15 +85,17 @@ def render_health(client: APIClient) -> None:
     st.subheader("System health")
     live, live_ms = client.health("/health/live")
     ready, ready_ms = client.health("/health/ready")
-    left, right = st.columns(2)
+    mcp, mcp_ms = client.service_health(MCP_HEALTH_URL)
+    left, middle, right = st.columns(3)
     left.metric("API process", "Healthy" if live else "Unavailable", f"{live_ms:.0f} ms")
-    right.metric(
+    middle.metric(
         "PostgreSQL + pgvector",
         "Ready" if ready else "Unavailable",
         f"{ready_ms:.0f} ms",
     )
-    if live and ready:
-        st.success("The API and database are accepting requests.")
+    right.metric("MCP server", "Ready" if mcp else "Unavailable", f"{mcp_ms:.0f} ms")
+    if live and ready and mcp:
+        st.success("The API, database, and MCP server are accepting requests.")
     else:
         st.error("One or more required services are unavailable.")
 
@@ -168,7 +171,7 @@ def render_agent(client: APIClient, threads: list[dict[str, Any]]) -> None:
     thread_id = selector.selectbox(
         "Conversation",
         options=list(labels),
-        format_func=labels.get,
+        format_func=lambda option: labels[option],
         label_visibility="collapsed",
     )
     with creator.popover("New conversation", use_container_width=True):
@@ -189,9 +192,20 @@ def render_agent(client: APIClient, threads: list[dict[str, Any]]) -> None:
             st.write(question)
         with st.chat_message("assistant"), st.spinner("Searching the knowledge base..."):
             try:
-                response = client.chat(thread_id, question)
-                st.write(response["answer"])
-                render_sources(list(response["sources"]))
+                placeholder = st.empty()
+                answer = ""
+                completed: dict[str, Any] | None = None
+                for event, payload in client.stream_chat(thread_id, question):
+                    if event == "token":
+                        answer += str(payload)
+                        placeholder.markdown(f"{answer}▌")
+                    elif event == "complete" and isinstance(payload, dict):
+                        completed = payload
+                    elif event == "error" and isinstance(payload, dict):
+                        raise APIError(str(payload.get("message", "Agent request failed")))
+                placeholder.markdown(answer)
+                if completed is not None:
+                    render_sources(list(completed["sources"]))
             except APIError as exc:
                 st.error(str(exc))
 

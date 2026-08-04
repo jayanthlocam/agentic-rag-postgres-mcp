@@ -34,7 +34,11 @@ def chunk_pages(
                         normalized_content=normalized_chunk,
                         content_hash=digest,
                         token_count=len(normalized_chunk.split()),
-                        metadata=page.metadata,
+                        metadata=(
+                            page.metadata
+                            if page.page_number is None
+                            else {**page.metadata, "page_number": page.page_number}
+                        ),
                     )
                 )
             if end >= len(normalized_page):

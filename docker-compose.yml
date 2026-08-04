@@ -22,6 +22,8 @@ services:
       context: .
       dockerfile: backend/Dockerfile
     environment:
+      APP_ENV: ${APP_ENV:-development}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
       POSTGRES_HOST: postgres
       POSTGRES_PORT: 5432
       POSTGRES_USER: ${POSTGRES_USER:-rag_user}
@@ -66,6 +68,8 @@ services:
       - -c
       - ".venv/bin/alembic upgrade head && exec .venv/bin/python -m backend.app.mcp.server"
     environment:
+      APP_ENV: ${APP_ENV:-development}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
       POSTGRES_HOST: postgres
       POSTGRES_PORT: 5432
       POSTGRES_USER: ${POSTGRES_USER:-rag_user}
@@ -87,6 +91,16 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - /app/.venv/bin/python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://localhost:8001/health', timeout=2)"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
     restart: unless-stopped
 
   frontend:
@@ -95,18 +109,21 @@ services:
       dockerfile: frontend/Dockerfile
     environment:
       BACKEND_URL: http://backend:8000
+      MCP_HEALTH_URL: http://mcp:8001/health
       STREAMLIT_BROWSER_GATHER_USAGE_STATS: "false"
     ports:
       - "8501:8501"
     depends_on:
       backend:
         condition: service_healthy
+      mcp:
+        condition: service_healthy
     healthcheck:
       test:
         - CMD
         - /app/.venv/bin/python
         - -c
-        - "import urllib.request; urllib.request.urlopen('http://localhost:8501/_stcore/health', timeout=2)"
+        - "import frontend.app, urllib.request; urllib.request.urlopen('http://localhost:8501/_stcore/health', timeout=2)"
       interval: 10s
       timeout: 5s
       retries: 5

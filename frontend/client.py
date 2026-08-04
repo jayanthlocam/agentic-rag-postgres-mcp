@@ -1,6 +1,8 @@
 """Small typed client for the dashboard's FastAPI boundary."""
 
+import json
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -34,13 +36,19 @@ class APIClient:
             )
         except httpx.RequestError as exc:
             raise APIError("The backend is not reachable.") from exc
-        if response.is_error:
-            try:
-                message = response.json().get("error", {}).get("message", "Request failed")
-            except ValueError:
-                message = "Request failed"
-            raise APIError(str(message))
+        self._raise_for_status(response)
         return response
+
+    @staticmethod
+    def _raise_for_status(response: httpx.Response) -> None:
+        """Raise a safe dashboard error for an unsuccessful backend response."""
+        if not response.is_error:
+            return
+        try:
+            message = response.json().get("error", {}).get("message", "Request failed")
+        except ValueError:
+            message = "Request failed"
+        raise APIError(str(message))
 
     def register(self, username: str, email: str, password: str) -> None:
         """Create an account."""
@@ -73,6 +81,17 @@ class APIClient:
         except APIError:
             return False, (time.perf_counter() - started) * 1000
         return True, (time.perf_counter() - started) * 1000
+
+    @staticmethod
+    def service_health(url: str) -> tuple[bool, float]:
+        """Probe an absolute internal service health URL."""
+        started = time.perf_counter()
+        try:
+            response = httpx.get(url, timeout=5)
+            ready = response.status_code == 200
+        except httpx.RequestError:
+            ready = False
+        return ready, (time.perf_counter() - started) * 1000
 
     def threads(self) -> list[dict[str, Any]]:
         """List conversation threads."""
@@ -109,3 +128,28 @@ class APIClient:
         """Submit one grounded agent question."""
         response = self._request("POST", f"/api/v1/chat/{thread_id}", json={"question": question})
         return dict(response.json())
+
+    def stream_chat(self, thread_id: str, question: str) -> Iterator[tuple[str, Any]]:
+        """Yield parsed server-sent events for one grounded agent turn."""
+        try:
+            with httpx.stream(
+                "POST",
+                f"{self.base_url}/api/v1/chat/{thread_id}/stream",
+                headers=self.headers,
+                json={"question": question},
+                timeout=90,
+            ) as response:
+                self._raise_for_status(response)
+                event_name = "message"
+                data_lines: list[str] = []
+                for line in response.iter_lines():
+                    if line.startswith("event:"):
+                        event_name = line.removeprefix("event:").strip()
+                    elif line.startswith("data:"):
+                        data_lines.append(line.removeprefix("data:").strip())
+                    elif not line and data_lines:
+                        yield event_name, json.loads("\n".join(data_lines))
+                        event_name = "message"
+                        data_lines = []
+        except httpx.RequestError as exc:
+            raise APIError("The agent stream was interrupted.") from exc

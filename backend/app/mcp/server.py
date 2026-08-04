@@ -6,12 +6,18 @@ from dataclasses import dataclass
 from uuid import UUID
 
 import anyio
+import uvicorn
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.server.session import ServerSession
 from pydantic import AnyHttpUrl
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+from starlette.routing import Route
 
+from backend.app.agents.checkpoints import AgentCheckpointer, create_checkpointer
 from backend.app.core.config import Settings, get_settings
+from backend.app.core.logging import configure_logging
 from backend.app.db.session import Database
 from backend.app.mcp.auth import ApplicationTokenVerifier, authenticated_subject
 from backend.app.mcp.tools import (
@@ -29,6 +35,7 @@ class MCPApplicationContext:
 
     settings: Settings
     database: Database
+    checkpointer: AgentCheckpointer
 
 
 MCPContext = Context[ServerSession, MCPApplicationContext]
@@ -44,7 +51,12 @@ def create_mcp_server(settings_override: Settings | None = None) -> FastMCP[MCPA
     ) -> AsyncIterator[MCPApplicationContext]:
         database = Database(settings.database_url)
         try:
-            yield MCPApplicationContext(settings=settings, database=database)
+            async with create_checkpointer(settings) as checkpointer:
+                yield MCPApplicationContext(
+                    settings=settings,
+                    database=database,
+                    checkpointer=checkpointer,
+                )
         finally:
             with anyio.CancelScope(shield=True):
                 await database.close()
@@ -135,6 +147,7 @@ def create_mcp_server(settings_override: Settings | None = None) -> FastMCP[MCPA
                 authenticated_subject(),
                 query,
                 thread_id,
+                application.checkpointer,
             )
 
     return server
@@ -143,8 +156,31 @@ def create_mcp_server(settings_override: Settings | None = None) -> FastMCP[MCPA
 def main() -> None:
     """Start the configured MCP transport only when explicitly invoked."""
     settings = get_settings()
+    configure_logging(settings.log_level)
     server = create_mcp_server(settings)
-    server.run(transport=settings.mcp_transport)
+    if settings.mcp_transport == "stdio":
+        server.run(transport="stdio")
+        return
+
+    async def health(_request: Request) -> JSONResponse:
+        database = Database(settings.database_url)
+        try:
+            ready = await database.is_ready()
+        finally:
+            await database.close()
+        return JSONResponse(
+            {"status": "ready" if ready else "unavailable", "service": "mcp"},
+            status_code=200 if ready else 503,
+        )
+
+    app = server.streamable_http_app()
+    app.routes.insert(0, Route("/health", health, methods=["GET"]))
+    uvicorn.run(
+        app,
+        host=settings.mcp_host,
+        port=settings.mcp_port,
+        log_level=settings.log_level.lower(),
+    )
 
 
 if __name__ == "__main__":

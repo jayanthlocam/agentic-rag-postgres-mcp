@@ -47,7 +47,7 @@ jobs:
           enable-cache: true
 
       - name: Install locked dependencies
-        run: uv sync --frozen
+        run: uv sync --frozen --extra frontend
 
       - name: Ruff lint
         run: uv run ruff check .
@@ -56,13 +56,13 @@ jobs:
         run: uv run ruff format --check .
 
       - name: Type checking
-        run: uv run mypy backend
+        run: uv run mypy backend frontend scripts
 
       - name: Apply PostgreSQL migrations
         run: uv run alembic upgrade head
 
       - name: Unit and integration tests
-        run: uv run pytest -v
+        run: uv run pytest --cov=backend.app --cov-report=term-missing --cov-fail-under=80
 
       - name: Validate Docker Compose
         run: docker compose config
