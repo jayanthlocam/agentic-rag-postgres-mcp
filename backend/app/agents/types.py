@@ -2,6 +2,11 @@
 
 from typing import Any, Literal, TypedDict
 
+INSUFFICIENT_EVIDENCE = (
+    "I could not find enough evidence in your indexed knowledge base to answer that. "
+    "Try rephrasing the question or upload a relevant document."
+)
+
 
 class Evidence(TypedDict):
     """One authorized retrieval result safe for checkpoints and providers."""

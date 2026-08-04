@@ -42,6 +42,7 @@ async def semantic_search(
         top_k=payload.top_k or settings.retrieval_top_k,
         score_threshold=settings.retrieval_score_threshold,
         thread_id=payload.thread_id,
+        include_global=payload.thread_id is not None,
         metadata=payload.metadata,
     )
     results: list[RetrievalResult] = []
